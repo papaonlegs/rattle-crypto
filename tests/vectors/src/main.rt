@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 use std::vec::Vec;
 
-use rattle_crypto::{base64url, constant_time_eq, hmac_sha256, sha256};
+use rattle_crypto::{base64, base64url, constant_time_eq, hmac_sha256, sha256};
 
 const HEX: [u8; 16] = [
     b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'a', b'b', b'c', b'd', b'e', b'f',
@@ -146,6 +146,21 @@ fn main() -> io::Result<ExitCode> {
     let urlsafe: [u8; 3] = [0xfb, 0xff, 0xbf];
     check(&mut out, &mut fails, "b64(fb ff bf) uses - and _",
         base64url(&urlsafe).as_slice(), "-_-_");
+
+    push_str(&mut out, "\nbase64 standard, padded (RFC 4648 section 4)\n");
+    check(&mut out, &mut fails, "b64(\"\")", base64("".as_bytes()).as_slice(), "");
+    check(&mut out, &mut fails, "b64(\"f\")", base64("f".as_bytes()).as_slice(), "Zg==");
+    check(&mut out, &mut fails, "b64(\"fo\")", base64("fo".as_bytes()).as_slice(), "Zm8=");
+    check(&mut out, &mut fails, "b64(\"foo\")", base64("foo".as_bytes()).as_slice(), "Zm9v");
+    check(&mut out, &mut fails, "b64(\"foob\")", base64("foob".as_bytes()).as_slice(), "Zm9vYg==");
+    check(&mut out, &mut fails, "b64(\"fooba\")", base64("fooba".as_bytes()).as_slice(), "Zm9vYmE=");
+    check(&mut out, &mut fails, "b64(\"foobar\")", base64("foobar".as_bytes()).as_slice(), "Zm9vYmFy");
+    // + and / where base64url gives - and _
+    let plusslash: [u8; 3] = [0xfb, 0xff, 0xbf];
+    check(&mut out, &mut fails, "b64(fb ff bf) uses + and /", base64(&plusslash).as_slice(), "+/+/");
+    // An integrity string over known bytes: sha256 then standard base64, as Bazel writes it.
+    check(&mut out, &mut fails, "integrity of \"abc\"", base64(&sha256("abc".as_bytes())).as_slice(),
+        "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
 
     push_str(&mut out, "\nconstant_time_eq\n");
     let ct_equal = constant_time_eq("abc".as_bytes(), "abc".as_bytes());

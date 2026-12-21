@@ -257,6 +257,45 @@ pub fn base64url(data: &[u8]) -> Vec<u8> {
     out
 }
 
+const B64STD: [u8; 64] = [
+    b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J', b'K', b'L', b'M', b'N', b'O', b'P',
+    b'Q', b'R', b'S', b'T', b'U', b'V', b'W', b'X', b'Y', b'Z', b'a', b'b', b'c', b'd', b'e', b'f',
+    b'g', b'h', b'i', b'j', b'k', b'l', b'm', b'n', b'o', b'p', b'q', b'r', b's', b't', b'u', b'v',
+    b'w', b'x', b'y', b'z', b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'+', b'/',
+];
+
+/// Standard base64 with padding (RFC 4648 section 4) — distinct from `base64url`
+/// above in both alphabet (`+` and `/` rather than `-` and `_`) and in padding to a
+/// multiple of four with `=`. This is the encoding Subresource-Integrity style
+/// strings use, as in `sha256-<base64>`, so a digest can be compared against one.
+pub fn base64(data: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i + 3 <= data.len() {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | (data[i + 2] as u32);
+        out.push(B64STD[((n >> 18) & 63) as usize]);
+        out.push(B64STD[((n >> 12) & 63) as usize]);
+        out.push(B64STD[((n >> 6) & 63) as usize]);
+        out.push(B64STD[(n & 63) as usize]);
+        i += 3;
+    }
+    let left = data.len() - i;
+    if left == 1 {
+        let n = (data[i] as u32) << 16;
+        out.push(B64STD[((n >> 18) & 63) as usize]);
+        out.push(B64STD[((n >> 12) & 63) as usize]);
+        out.push(b'=');
+        out.push(b'=');
+    } else if left == 2 {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8);
+        out.push(B64STD[((n >> 18) & 63) as usize]);
+        out.push(B64STD[((n >> 12) & 63) as usize]);
+        out.push(B64STD[((n >> 6) & 63) as usize]);
+        out.push(b'=');
+    }
+    out
+}
+
 /// Compare two byte strings without leaking where they first differ. Equal length is
 /// part of the comparison, and every byte of the shorter run is still read.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

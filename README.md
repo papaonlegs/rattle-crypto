@@ -1,6 +1,6 @@
 # rattle-crypto
 
-SHA-256, HMAC-SHA256, base64url and constant-time compare for
+SHA-256, HMAC-SHA256, base64 (both alphabets) and constant-time compare for
 [Rattle](https://github.com/anthropics/rattle), with no dependencies beyond `std`.
 
 Rattle's standard library provides none of these. `hmac` appears nowhere
@@ -20,7 +20,7 @@ Rattle has no package registry yet, so depend on it the way Bazel modules do.
 In your `MODULE.bazel`:
 
 ```starlark
-bazel_dep(name = "rattle_crypto", version = "0.1.0")
+bazel_dep(name = "rattle_crypto", version = "0.2.0")
 git_override(
     module_name = "rattle_crypto",
     remote = "https://github.com/papaonlegs/rattle-crypto.git",
@@ -48,12 +48,14 @@ the simpler option while the ecosystem settles.
 ## Use
 
 ```rattle
-use rattle_crypto::{base64url, constant_time_eq, hmac_sha256, sha256};
+use rattle_crypto::{base64, base64url, constant_time_eq, hmac_sha256, sha256};
 
 let digest = sha256("hello".as_bytes());                       // [u8; 32]
 let tag = hmac_sha256(key, message);                           // [u8; 32]
 let token = base64url(&tag);                                   // Vec<u8>, unpadded
 if constant_time_eq(token.as_slice(), presented) { /* ... */ }  // no early exit
+
+let integrity = base64(&sha256(archive));                      // Vec<u8>, padded: "sha256-<this>"
 ```
 
 ### API
@@ -65,6 +67,7 @@ pub const DIGEST_LEN: usize = 32;
 pub fn sha256(data: &[u8]) -> [u8; 32]
 pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32]   // RFC 2104
 pub fn base64url(data: &[u8]) -> Vec<u8>                      // RFC 4648 §5, unpadded
+pub fn base64(data: &[u8]) -> Vec<u8>                         // RFC 4648 §4, padded
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool
 ```
 
@@ -73,9 +76,16 @@ first, a shorter one is zero-padded. `constant_time_eq` folds the length
 difference into the result and reads every byte of the shorter run, so it does
 not reveal where two values first differ.
 
+Both base64 functions are here because the two alphabets are not
+interchangeable and picking the wrong one fails silently. `base64url` (§5) uses
+`-` and `_` and no padding, which is what goes in a URL or a token. `base64`
+(§4) uses `+` and `/` and pads to a multiple of four with `=`, which is what
+Subresource-Integrity style strings use — `sha256-<base64>`, as in a Bazel
+registry's `integrity` field — so a digest can be compared against one.
+
 ## Correctness
 
-35 vectors, all checked against published values. The suite is self-checking — it
+44 vectors, all checked against published values. The suite is self-checking — it
 prints a line per case and **exits non-zero** if any digest differs, so it is a
 test rather than a printout:
 
@@ -89,6 +99,7 @@ bazel run //tests/vectors:vectors     # PASS — every vector matches its publis
 | SHA-256 **padding boundaries** | `"a"` × 1, 55, 56, 57, 63, 64, 65, 119, 120, 121, 128 | derived |
 | HMAC-SHA256 | cases 1, 2, 3, 4, 6, 7 — including 131-byte keys that must be hashed first | RFC 4231 |
 | base64url | `""`→`foobar` progression, plus `fb ff bf` → `-_-_` | RFC 4648 §5 |
+| base64 (padded) | same progression → `Zg==`/`Zm8=`/`Zm9v`, `fb ff bf` → `+/+/`, and `base64(sha256("abc"))` against a real integrity string | RFC 4648 §4 |
 | constant_time_eq | equal, differs at first byte, differs at last byte, prefix, empty vs empty, empty vs non-empty | — |
 
 The padding boundaries matter most: at 56 bytes the 8-byte length no longer fits
