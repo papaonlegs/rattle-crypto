@@ -1,10 +1,10 @@
 //! SHA-256, HMAC-SHA256, base64url and constant-time compare — in Rattle.
 //!
-//! These are the primitives the Council needs and that neither Rattle's standard
-//! library nor (as of this writing) its ecosystem provides: `hmac` appears nowhere
-//! upstream, and SHA-256 exists only as proven compiler intrinsics, not as an API.
-//! The Council binds every approval code and every signed dashboard link with
-//! HMAC-SHA256, so without this there is no fully-Rattle board.
+//! Rattle's standard library provides none of these: `hmac` appears nowhere
+//! upstream, and SHA-256 exists only as proven compiler intrinsics rather than a
+//! callable API. Any Rattle program that has to sign a token, derive a key,
+//! authenticate a message or compare a secret needs them, so this crate provides
+//! them with no dependencies beyond `std`.
 //!
 //! Written in Rattle's Rust dialect. The compiler still proves memory safety; the
 //! dialect defines overflow and out-of-bounds indexing to panic rather than
