@@ -1,0 +1,263 @@
+//! SHA-256, HMAC-SHA256, base64url and constant-time compare — in Rattle.
+//!
+//! These are the primitives the Council needs and that neither Rattle's standard
+//! library nor (as of this writing) its ecosystem provides: `hmac` appears nowhere
+//! upstream, and SHA-256 exists only as proven compiler intrinsics, not as an API.
+//! The Council binds every approval code and every signed dashboard link with
+//! HMAC-SHA256, so without this there is no fully-Rattle board.
+//!
+//! Written in Rattle's Rust dialect. The compiler still proves memory safety; the
+//! dialect defines overflow and out-of-bounds indexing to panic rather than
+//! demanding a hand proof at each index, which is what makes a bit-twiddling hash
+//! readable. Correctness is pinned by the test vectors in `tests/` (FIPS 180-4 and
+//! RFC 4231), not by contracts.
+
+#![dialect(Rust)]
+
+use std::vec::Vec;
+
+/// SHA-256 operates on 64-byte blocks and produces a 32-byte digest.
+pub const BLOCK_LEN: usize = 64;
+pub const DIGEST_LEN: usize = 32;
+
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+const H0: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+/// Rotate right. Written out rather than relying on a `rotate_right` method so this
+/// depends on nothing but the operators.
+fn rotr(x: u32, n: u32) -> u32 {
+    (x >> n) | (x << (32 - n))
+}
+
+fn ch(x: u32, y: u32, z: u32) -> u32 {
+    (x & y) ^ ((!x) & z)
+}
+
+fn maj(x: u32, y: u32, z: u32) -> u32 {
+    (x & y) ^ (x & z) ^ (y & z)
+}
+
+fn big_sigma0(x: u32) -> u32 {
+    rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)
+}
+
+fn big_sigma1(x: u32) -> u32 {
+    rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)
+}
+
+fn small_sigma0(x: u32) -> u32 {
+    rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+}
+
+fn small_sigma1(x: u32) -> u32 {
+    rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
+}
+
+/// Compress one 64-byte block into the running state.
+fn compress(state: &mut [u32; 8], block: &[u8]) {
+    let mut w: [u32; 64] = [0; 64];
+    let mut i: usize = 0;
+    while i < 16 {
+        let b = i * 4;
+        w[i] = ((block[b] as u32) << 24)
+            | ((block[b + 1] as u32) << 16)
+            | ((block[b + 2] as u32) << 8)
+            | (block[b + 3] as u32);
+        i += 1;
+    }
+    while i < 64 {
+        w[i] = small_sigma1(w[i - 2])
+            .wrapping_add(w[i - 7])
+            .wrapping_add(small_sigma0(w[i - 15]))
+            .wrapping_add(w[i - 16]);
+        i += 1;
+    }
+
+    let mut a = state[0];
+    let mut b = state[1];
+    let mut c = state[2];
+    let mut d = state[3];
+    let mut e = state[4];
+    let mut f = state[5];
+    let mut g = state[6];
+    let mut h = state[7];
+
+    let mut t: usize = 0;
+    while t < 64 {
+        let t1 = h
+            .wrapping_add(big_sigma1(e))
+            .wrapping_add(ch(e, f, g))
+            .wrapping_add(K[t])
+            .wrapping_add(w[t]);
+        let t2 = big_sigma0(a).wrapping_add(maj(a, b, c));
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+        t += 1;
+    }
+
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+/// SHA-256 of `data`, as 32 bytes.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut state: [u32; 8] = H0;
+
+    // Whole blocks straight out of the input.
+    let blocks = data.len() / BLOCK_LEN;
+    let mut i: usize = 0;
+    while i < blocks {
+        compress(&mut state, &data[i * BLOCK_LEN..(i + 1) * BLOCK_LEN]);
+        i += 1;
+    }
+
+    // The tail, padded: 0x80, zeros, then the length in bits as 64-bit big-endian.
+    // That needs one extra block if the tail leaves no room for the 8 length bytes.
+    let rest = data.len() - blocks * BLOCK_LEN;
+    let mut tail: [u8; 128] = [0; 128];
+    let mut j: usize = 0;
+    while j < rest {
+        tail[j] = data[blocks * BLOCK_LEN + j];
+        j += 1;
+    }
+    tail[rest] = 0x80;
+    let tail_len: usize = if rest + 9 > BLOCK_LEN { 128 } else { 64 };
+    let bits: u64 = (data.len() as u64) * 8;
+    let mut k: usize = 0;
+    while k < 8 {
+        tail[tail_len - 1 - k] = ((bits >> (8 * (k as u32))) & 0xff) as u8;
+        k += 1;
+    }
+    compress(&mut state, &tail[0..BLOCK_LEN]);
+    if tail_len == 128 {
+        compress(&mut state, &tail[BLOCK_LEN..128]);
+    }
+
+    let mut out: [u8; 32] = [0; 32];
+    let mut n: usize = 0;
+    while n < 8 {
+        let v = state[n];
+        out[n * 4] = (v >> 24) as u8;
+        out[n * 4 + 1] = (v >> 16) as u8;
+        out[n * 4 + 2] = (v >> 8) as u8;
+        out[n * 4 + 3] = v as u8;
+        n += 1;
+    }
+    out
+}
+
+/// HMAC-SHA256 (RFC 2104). A key longer than the block is hashed first; a shorter
+/// one is zero-padded.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut k0: [u8; 64] = [0; 64];
+    if key.len() > BLOCK_LEN {
+        let hashed = sha256(key);
+        let mut i: usize = 0;
+        while i < DIGEST_LEN {
+            k0[i] = hashed[i];
+            i += 1;
+        }
+    } else {
+        let mut i: usize = 0;
+        while i < key.len() {
+            k0[i] = key[i];
+            i += 1;
+        }
+    }
+
+    let mut inner: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < BLOCK_LEN {
+        inner.push(k0[i] ^ 0x36);
+        i += 1;
+    }
+    let mut m: usize = 0;
+    while m < message.len() {
+        inner.push(message[m]);
+        m += 1;
+    }
+    let inner_digest = sha256(inner.as_slice());
+
+    let mut outer: Vec<u8> = Vec::new();
+    let mut j: usize = 0;
+    while j < BLOCK_LEN {
+        outer.push(k0[j] ^ 0x5c);
+        j += 1;
+    }
+    let mut d: usize = 0;
+    while d < DIGEST_LEN {
+        outer.push(inner_digest[d]);
+        d += 1;
+    }
+    sha256(outer.as_slice())
+}
+
+const B64URL: [u8; 64] = [
+    b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J', b'K', b'L', b'M', b'N', b'O', b'P',
+    b'Q', b'R', b'S', b'T', b'U', b'V', b'W', b'X', b'Y', b'Z', b'a', b'b', b'c', b'd', b'e', b'f',
+    b'g', b'h', b'i', b'j', b'k', b'l', b'm', b'n', b'o', b'p', b'q', b'r', b's', b't', b'u', b'v',
+    b'w', b'x', b'y', b'z', b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'-', b'_',
+];
+
+/// base64url without padding — the shape the Council's signed links already use.
+pub fn base64url(data: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i + 3 <= data.len() {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | (data[i + 2] as u32);
+        out.push(B64URL[((n >> 18) & 63) as usize]);
+        out.push(B64URL[((n >> 12) & 63) as usize]);
+        out.push(B64URL[((n >> 6) & 63) as usize]);
+        out.push(B64URL[(n & 63) as usize]);
+        i += 3;
+    }
+    let left = data.len() - i;
+    if left == 1 {
+        let n = (data[i] as u32) << 16;
+        out.push(B64URL[((n >> 18) & 63) as usize]);
+        out.push(B64URL[((n >> 12) & 63) as usize]);
+    } else if left == 2 {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8);
+        out.push(B64URL[((n >> 18) & 63) as usize]);
+        out.push(B64URL[((n >> 12) & 63) as usize]);
+        out.push(B64URL[((n >> 6) & 63) as usize]);
+    }
+    out
+}
+
+/// Compare two byte strings without leaking where they first differ. Equal length is
+/// part of the comparison, and every byte of the shorter run is still read.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff: u32 = if a.len() == b.len() { 0 } else { 1 };
+    let n = if a.len() < b.len() { a.len() } else { b.len() };
+    let mut i: usize = 0;
+    while i < n {
+        diff |= (a[i] ^ b[i]) as u32;
+        i += 1;
+    }
+    diff == 0
+}

@@ -1,0 +1,67 @@
+//! Prints digests for known test vectors so they can be checked against the
+//! published values (FIPS 180-4 for SHA-256, RFC 4231 for HMAC-SHA256).
+#![dialect(Rust)]
+
+use std::io::{self, Write};
+use std::process::ExitCode;
+use std::vec::Vec;
+
+use rattle_crypto::{base64url, constant_time_eq, hmac_sha256, sha256};
+
+const HEX: [u8; 16] = [
+    b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'a', b'b', b'c', b'd', b'e', b'f',
+];
+
+fn hex(bytes: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        out.push(HEX[(bytes[i] >> 4) as usize]);
+        out.push(HEX[(bytes[i] & 15) as usize]);
+        i += 1;
+    }
+    out
+}
+
+fn line(out: &mut Vec<u8>, label: &str, value: &[u8]) {
+    let l = label.as_bytes();
+    let mut i: usize = 0;
+    while i < l.len() {
+        out.push(l[i]);
+        i += 1;
+    }
+    let mut j: usize = 0;
+    while j < value.len() {
+        out.push(value[j]);
+        j += 1;
+    }
+    out.push(b'\n');
+}
+
+fn main() -> io::Result<ExitCode> {
+    let mut out: Vec<u8> = Vec::new();
+
+    line(&mut out, "sha256(empty)   = ", hex(&sha256("".as_bytes())).as_slice());
+    line(&mut out, "sha256(abc)     = ", hex(&sha256("abc".as_bytes())).as_slice());
+    let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    line(&mut out, "sha256(448bit)  = ", hex(&sha256(long.as_bytes())).as_slice());
+
+    // RFC 4231 case 1: key = 20 bytes of 0x0b, data = "Hi There"
+    let key1: [u8; 20] = [0x0b; 20];
+    line(&mut out, "hmac(rfc4231-1) = ", hex(&hmac_sha256(&key1, "Hi There".as_bytes())).as_slice());
+    // RFC 4231 case 2: key = "Jefe", data = "what do ya want for nothing?"
+    line(
+        &mut out,
+        "hmac(rfc4231-2) = ",
+        hex(&hmac_sha256("Jefe".as_bytes(), "what do ya want for nothing?".as_bytes())).as_slice(),
+    );
+
+    line(&mut out, "b64url(hello)   = ", base64url("hello".as_bytes()).as_slice());
+    let eq = if constant_time_eq("abc".as_bytes(), "abc".as_bytes()) { "true" } else { "false" };
+    let ne = if constant_time_eq("abc".as_bytes(), "abd".as_bytes()) { "true" } else { "false" };
+    line(&mut out, "cteq(abc,abc)   = ", eq.as_bytes());
+    line(&mut out, "cteq(abc,abd)   = ", ne.as_bytes());
+
+    io::stdout().write_all(out.as_slice())?;
+    Ok(ExitCode::SUCCESS)
+}
