@@ -1,0 +1,63 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.rattle_crypto.crate.given {𝓁} use base64-given, base64url-given, compress-given, constant_time_eq-given,
+    hmac_sha256-given, sha256-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≡◌
+from native.List use length
+
+abbrev pub compress : compress-given
+compress = record {
+  loop-i = λ now. now.i ≤ 16;
+  loop-i-measure = λ now. 16 - now.i;
+  loop-i-2 = λ now. (16 ≤ now.i) × (now.i ≤ 64);
+  loop-i-2-measure = λ now. 64 - now.i;
+  loop-t = λ now. now.t ≤ 64;
+  loop-t-measure = λ now. 64 - now.t;
+}
+
+abbrev pub sha256 : sha256-given
+sha256 = record {
+  loop-i = λ now. now.i ≤ now.blocks;
+  loop-i-measure = λ now. now.blocks - now.i;
+  loop-j = λ now. now.j ≤ now.rest;
+  loop-j-measure = λ now. now.rest - now.j;
+  loop-k = λ now. now.k ≤ 8;
+  loop-k-measure = λ now. 8 - now.k;
+  loop-n = λ now. now.n ≤ 8;
+  loop-n-measure = λ now. 8 - now.n;
+}
+
+abbrev pub hmac_sha256 : hmac_sha256-given
+hmac_sha256 = record {
+  loop-hi = λ now. now.hi ≤ 32;
+  loop-hi-measure = λ now. 32 - now.hi;
+  loop-ki = λ now. now.ki ≤ length now.args.key.now;
+  loop-ki-measure = λ now. length now.args.key - now.ki;
+  loop-p = λ now. (now.p ≤ 64) × (length now.inner ≡ now.p);
+  loop-p-measure = λ now. 64 - now.p;
+  loop-m = λ now. (now.m ≤ length now.args.message.now) × (length now.inner ≡ 64 + now.m);
+  loop-m-measure = λ now. length now.args.message - now.m;
+  loop-j = λ now. (now.j ≤ 64) × (length now.outer ≡ now.j);
+  loop-j-measure = λ now. 64 - now.j;
+  loop-d = λ now. (now.d ≤ 32) × (length now.outer ≡ 64 + now.d);
+  loop-d-measure = λ now. 32 - now.d;
+}
+
+abbrev pub base64url : base64url-given
+base64url = record {
+  loop-i = λ now. now.i ≤ length now.args.data.now;
+  loop-i-measure = λ now. length now.args.data - now.i;
+}
+
+abbrev pub base64 : base64-given
+base64 = record {
+  loop-i = λ now. now.i ≤ length now.args.data.now;
+  loop-i-measure = λ now. length now.args.data - now.i;
+}
+
+abbrev pub constant_time_eq : constant_time_eq-given
+constant_time_eq = record {
+  loop-i = λ now. now.i ≤ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}

@@ -9,10 +9,17 @@ callable API — so any Rattle program that signs a token, derives a key,
 authenticates a message or compares a secret has to write them itself. This crate
 is that, written once and checked against the published vectors.
 
-> **Status: experimental, NOT audited.** It matches the published test vectors,
-> but it has had no cryptographic review and no side-channel analysis beyond the
-> constant-time comparison below. Don't protect anything that matters with it
-> until someone qualified has looked at it.
+Written in **plain Rattle** — not the Rust dialect — and marked `#![total]` and
+`#![never_panics]`, so the compiler proves that every function terminates and
+that none of them can panic: no overflow, no index out of range, no shift past
+the word. See [what is proven](#what-is-proven-and-what-is-only-tested) for the
+exact claim and its limits.
+
+> **Status: experimental, NOT audited.** The proofs say it cannot go wrong; the
+> vectors say it computes the right answer. Neither is a cryptographic review,
+> and there has been no side-channel analysis beyond the constant-time comparison
+> below. Don't protect anything that matters with it until someone qualified has
+> looked at it.
 
 ## Install
 
@@ -20,7 +27,7 @@ Rattle has no package registry yet, so depend on it the way Bazel modules do.
 In your `MODULE.bazel`:
 
 ```starlark
-bazel_dep(name = "rattle_crypto", version = "0.2.0")
+bazel_dep(name = "rattle_crypto", version = "0.3.0")
 git_override(
     module_name = "rattle_crypto",
     remote = "https://github.com/papaonlegs/rattle-crypto.git",
@@ -108,40 +115,87 @@ SHA-256 implementations usually break, so each side of it is pinned.
 
 ## What is proven, and what is only tested
 
-Rattle can prove things, so it is worth being exact about which is which here.
+Rattle can prove things, so it is worth being exact about which is which.
+
+This crate is **plain Rattle, not the Rust dialect**, and it carries two
+crate-level marks:
+
+```rattle
+#![total]
+#![never_panics]
+#![targets("x86_64-linux")]
+```
+
+A Rattle build fails unless every proof obligation is discharged, so those marks
+are checked, not asserted.
 
 **Proven by the compiler:**
 
-- **Memory safety** across the whole crate — no out-of-bounds access, no aliasing
-  violation. This comes from the Rust dialect and holds by construction.
-- **`rotr` is never asked to shift by an invalid amount.** `rotr` computes
-  `x << (32 - n)`, which overflows a `u32` when `n` is 0 or above 31. Its contract
-  is `requires { (0 < n) × (n < 32) }`, and the compiler discharges that at all ten
-  call sites (the SHA-256 rotation constants). The footgun is ruled out at compile
-  time, not by inspection.
+- **Every function terminates.** Each loop supplies a measure that strictly
+  decreases, in `proofs/Invariants.antt`.
+- **Nothing here can panic.** That means, concretely: no integer overflow, no
+  index out of range, no shift past the width of the word, no division by zero.
+  In the Rust dialect each of those is *defined* to panic; here each one is a goal
+  that had to be discharged before the build would pass.
+- **Memory safety**, as everywhere in Rattle.
+
+Two of those were real, not formalities. The message-schedule loop reads
+`w[i-2]`, `w[i-7]`, `w[i-15]` and `w[i-16]`, and a `usize` subtraction that
+underflows is a panic — so the loop invariant has to state `16 ≤ i`, not merely
+`i ≤ 64`. And `as u8` is a *checked* cast in plain Rattle, so serialising the
+state needs `((v >> 16) & 0xff) as u8`; without the mask there is a goal
+`(value / 2^16) < 2^8` that does not hold.
+
+The proofs are load-bearing, and that is checkable: delete the one precondition
+on `compress` (`requires { 64 ≤ length block.now }`) and the build fails with four
+`in_bounds` goals rather than compiling into a crate that reads past a short
+block.
+
+**Not covered by `#![never_panics]`:**
+
+- **Heap exhaustion.** `hmac_sha256`, `base64` and `base64url` build a `Vec`, and
+  an allocation failure aborts. Rattle's contracts do not cover the heap's abort
+  unless the code uses the `try_` methods under a `limit`. So "cannot panic" is
+  the precise claim; "cannot fail" is not.
+- **Stack overflow**, which no Rattle contract rules out.
 
 **Tested, not proven:**
 
-- **The digest itself.** That `sha256` computes SHA-256 is established by the
-  vectors above, not by a proof against a specification. A proof of the
-  compression function is a far larger undertaking (see HACL* for the scale).
-- **`constant_time_eq`'s correctness.** The intended contract is
-  `result ≡ true` exactly when the two sequences are equal. It is written and
-  tested, but proving it needs a hand-written loop invariant — `auto` cannot
-  discharge it, and we tried. Contributions welcome.
+- **The digest itself.** That `sha256` computes SHA-256 is established by the 44
+  vectors above, not by a proof against a specification of the compression
+  function. That is a far larger undertaking — see HACL* for the scale — and the
+  natural next step for this crate.
 - **Timing behaviour.** `constant_time_eq` is written without an early exit and
   folds the length difference into the result, but no timing analysis has been
   done and the compiler does not prove constant-time execution.
 
-## On the dialect
+### No preconditions on the public API
 
-Written in Rattle's Rust dialect, so the compiler still proves memory safety
-while overflow and out-of-bounds indexing are defined to panic rather than
-demanding a hand proof at every index — the approach the Rattle guide recommends
-for bit-twiddling code. Correctness here is pinned by the vectors above rather
-than by contracts. Tightening the compression function to full Rattle with
-contracts (so the digest is proven, not just tested) is the obvious next step and
-contributions are welcome.
+Every exported function is total for every input, with nothing for a caller to
+discharge. That is deliberate: a `requires` clause on a library's entry points
+pushes a proof obligation onto everyone who uses it. The one internal
+precondition, on the private `compress`, never reaches a caller.
+
+The bit count in `sha256` is formed with `wrapping_mul`, which matters only for a
+message of 2^61 bytes or more — and FIPS 180-4 does not define SHA-256 beyond
+2^64 bits, which is exactly that length. The wrap begins where the specification
+stops, and no such slice can exist on this target regardless.
+
+### An earlier contract, now deleted
+
+Version 0.2.0 hand-rolled a rotate with a precondition:
+
+```rattle
+fn rotr(x: u32, n: u32) -> u32 requires { (0 < n) × (n < 32) }
+{ (x >> n) | (x << (32 - n)) }
+```
+
+In the Rust dialect that is the right move — `x << (32 - n)` would otherwise
+panic at run time, and the contract moves the check to compile time. In plain
+Rattle it is the wrong one: `u32::rotate_right` has no `requires` at all and
+carries a stronger clause than the hand-rolled version could,
+`ensures { result ≡ specs.bits.rotate_right bits self amount }`. The function was
+deleted rather than proved.
 
 ## Licence
 

@@ -1,4 +1,4 @@
-//! SHA-256, HMAC-SHA256, base64url and constant-time compare — in Rattle.
+//! SHA-256, HMAC-SHA256, base64 and constant-time compare — in plain Rattle.
 //!
 //! Rattle's standard library provides none of these: `hmac` appears nowhere
 //! upstream, and SHA-256 exists only as proven compiler intrinsics rather than a
@@ -6,13 +6,16 @@
 //! authenticate a message or compare a secret needs them, so this crate provides
 //! them with no dependencies beyond `std`.
 //!
-//! Written in Rattle's Rust dialect. The compiler still proves memory safety; the
-//! dialect defines overflow and out-of-bounds indexing to panic rather than
-//! demanding a hand proof at each index, which is what makes a bit-twiddling hash
-//! readable. Correctness is pinned by the test vectors in `tests/` (FIPS 180-4 and
-//! RFC 4231), not by contracts.
+//! This is plain Rattle, not the Rust dialect. `#![total]` and `#![never_panics]`
+//! together say the strong thing: every function here terminates and none of them
+//! can panic — no overflow, no index out of range, no shift past the word. The
+//! compiler refuses the build unless each of those is discharged, so the claim is
+//! checked rather than asserted. The test vectors then pin what it computes; the
+//! proofs only say it cannot go wrong.
 
-#![dialect(Rust)]
+#![total]
+#![never_panics]
+#![targets("x86_64-linux")]
 
 use std::vec::Vec;
 
@@ -35,19 +38,13 @@ const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-/// Rotate right. Written out rather than relying on a `rotate_right` method so this
-/// depends on nothing but the operators.
-///
-/// The `requires` is load-bearing, not decoration: `x << (32 - n)` would shift by 32
-/// when `n` is 0, and by more than 32 when `n` exceeds 31 — both overflow a `u32`.
-/// SHA-256 only ever rotates by the constants 2, 6, 7, 11, 13, 17, 18, 19, 22 and 25,
-/// and this contract makes the compiler *prove* that at every call site rather than
-/// leaving it to inspection.
-fn rotr(x: u32, n: u32) -> u32
-    requires { (0 < n) × (n < 32) }
-{
-    (x >> n) | (x << (32 - n))
-}
+// The six bit-mixing functions of FIPS 180-4 section 4.1.2. In plain Rattle these
+// need no contract: `rotate_right` is total for every amount (its only clause is
+// `ensures { result ≡ specs.bits.rotate_right bits self amount }`), and `&`, `^`,
+// `!` and `>>` by a constant under 32 cannot fail. An earlier version of this crate
+// hand-rolled `rotr` with a `requires { (0 < n) × (n < 32) }` precondition; that is
+// the right move in the Rust dialect, where `x << (32 - n)` would otherwise panic,
+// and the wrong one here, where the intrinsic already carries a stronger spec.
 
 fn ch(x: u32, y: u32, z: u32) -> u32 {
     (x & y) ^ ((!x) & z)
@@ -58,23 +55,28 @@ fn maj(x: u32, y: u32, z: u32) -> u32 {
 }
 
 fn big_sigma0(x: u32) -> u32 {
-    rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)
+    x.rotate_right(2) ^ x.rotate_right(13) ^ x.rotate_right(22)
 }
 
 fn big_sigma1(x: u32) -> u32 {
-    rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)
+    x.rotate_right(6) ^ x.rotate_right(11) ^ x.rotate_right(25)
 }
 
 fn small_sigma0(x: u32) -> u32 {
-    rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+    x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)
 }
 
 fn small_sigma1(x: u32) -> u32 {
-    rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
+    x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
 }
 
 /// Compress one 64-byte block into the running state.
-fn compress(state: &mut [u32; 8], block: &[u8]) {
+///
+/// The `requires` is what lets the body index `block` at all: without a stated
+/// length there is nothing to discharge `in_bounds` against.
+fn compress(state: &mut [u32; 8], block: &[u8])
+    requires { 64 ≤ length block.now }
+{
     let mut w: [u32; 64] = [0; 64];
     let mut i: usize = 0;
     while i < 16 {
@@ -132,6 +134,12 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
 }
 
 /// SHA-256 of `data`, as 32 bytes.
+///
+/// Total for every input, with no precondition for a caller to discharge. The bit
+/// count is formed with `wrapping_mul`, which matters only for a message of 2^61
+/// bytes or more — and FIPS 180-4 does not define SHA-256 past 2^64 bits, which is
+/// exactly that length, so the wrap begins where the specification stops. No such
+/// slice can exist on this target in any case.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut state: [u32; 8] = H0;
 
@@ -154,7 +162,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     }
     tail[rest] = 0x80;
     let tail_len: usize = if rest + 9 > BLOCK_LEN { 128 } else { 64 };
-    let bits: u64 = (data.len() as u64) * 8;
+    let bits: u64 = (data.len() as u64).wrapping_mul(8);
     let mut k: usize = 0;
     while k < 8 {
         tail[tail_len - 1 - k] = ((bits >> (8 * (k as u32))) & 0xff) as u8;
@@ -169,10 +177,12 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut n: usize = 0;
     while n < 8 {
         let v = state[n];
-        out[n * 4] = (v >> 24) as u8;
-        out[n * 4 + 1] = (v >> 16) as u8;
-        out[n * 4 + 2] = (v >> 8) as u8;
-        out[n * 4 + 3] = v as u8;
+        // `as u8` is a checked cast here, not a truncating one, so each byte is
+        // masked out explicitly. In the Rust dialect the mask would be redundant.
+        out[n * 4] = ((v >> 24) & 0xff) as u8;
+        out[n * 4 + 1] = ((v >> 16) & 0xff) as u8;
+        out[n * 4 + 2] = ((v >> 8) & 0xff) as u8;
+        out[n * 4 + 3] = (v & 0xff) as u8;
         n += 1;
     }
     out
@@ -184,24 +194,24 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut k0: [u8; 64] = [0; 64];
     if key.len() > BLOCK_LEN {
         let hashed = sha256(key);
-        let mut i: usize = 0;
-        while i < DIGEST_LEN {
-            k0[i] = hashed[i];
-            i += 1;
+        let mut hi: usize = 0;
+        while hi < DIGEST_LEN {
+            k0[hi] = hashed[hi];
+            hi += 1;
         }
     } else {
-        let mut i: usize = 0;
-        while i < key.len() {
-            k0[i] = key[i];
-            i += 1;
+        let mut ki: usize = 0;
+        while ki < key.len() {
+            k0[ki] = key[ki];
+            ki += 1;
         }
     }
 
     let mut inner: Vec<u8> = Vec::new();
-    let mut i: usize = 0;
-    while i < BLOCK_LEN {
-        inner.push(k0[i] ^ 0x36);
-        i += 1;
+    let mut p: usize = 0;
+    while p < BLOCK_LEN {
+        inner.push(k0[p] ^ 0x36);
+        p += 1;
     }
     let mut m: usize = 0;
     while m < message.len() {
@@ -231,7 +241,14 @@ const B64URL: [u8; 64] = [
     b'w', b'x', b'y', b'z', b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'-', b'_',
 ];
 
-/// base64url without padding — the shape the Council's signed links already use.
+const B64STD: [u8; 64] = [
+    b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J', b'K', b'L', b'M', b'N', b'O', b'P',
+    b'Q', b'R', b'S', b'T', b'U', b'V', b'W', b'X', b'Y', b'Z', b'a', b'b', b'c', b'd', b'e', b'f',
+    b'g', b'h', b'i', b'j', b'k', b'l', b'm', b'n', b'o', b'p', b'q', b'r', b's', b't', b'u', b'v',
+    b'w', b'x', b'y', b'z', b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'+', b'/',
+];
+
+/// base64url without padding (RFC 4648 section 5) — the alphabet for URLs and tokens.
 pub fn base64url(data: &[u8]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     let mut i: usize = 0;
@@ -257,17 +274,10 @@ pub fn base64url(data: &[u8]) -> Vec<u8> {
     out
 }
 
-const B64STD: [u8; 64] = [
-    b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J', b'K', b'L', b'M', b'N', b'O', b'P',
-    b'Q', b'R', b'S', b'T', b'U', b'V', b'W', b'X', b'Y', b'Z', b'a', b'b', b'c', b'd', b'e', b'f',
-    b'g', b'h', b'i', b'j', b'k', b'l', b'm', b'n', b'o', b'p', b'q', b'r', b's', b't', b'u', b'v',
-    b'w', b'x', b'y', b'z', b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'+', b'/',
-];
-
-/// Standard base64 with padding (RFC 4648 section 4) — distinct from `base64url`
-/// above in both alphabet (`+` and `/` rather than `-` and `_`) and in padding to a
-/// multiple of four with `=`. This is the encoding Subresource-Integrity style
-/// strings use, as in `sha256-<base64>`, so a digest can be compared against one.
+/// Standard base64 with padding (RFC 4648 section 4) — distinct from `base64url` in
+/// both alphabet (`+` and `/` rather than `-` and `_`) and in padding to a multiple
+/// of four with `=`. This is the encoding Subresource-Integrity style strings use, as
+/// in `sha256-<base64>`, so a digest can be compared against one.
 pub fn base64(data: &[u8]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     let mut i: usize = 0;
