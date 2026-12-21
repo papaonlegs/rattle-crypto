@@ -1,5 +1,10 @@
-//! Prints digests for known test vectors so they can be checked against the
-//! published values (FIPS 180-4 for SHA-256, RFC 4231 for HMAC-SHA256).
+//! Self-checking test vectors. Prints one line per case and exits non-zero if any
+//! digest differs from the published value, so `bazel run` is a real test and not
+//! just a printout.
+//!
+//! Sources: FIPS 180-4 (SHA-256), RFC 4231 (HMAC-SHA256), RFC 4648 §5 (base64url).
+//! The "a"*n cases walk the padding boundary, where rest+9 > 64 forces a second
+//! tail block — the classic place a SHA-256 implementation goes wrong.
 #![dialect(Rust)]
 
 use std::io::{self, Write};
@@ -23,45 +28,148 @@ fn hex(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn line(out: &mut Vec<u8>, label: &str, value: &[u8]) {
-    let l = label.as_bytes();
+fn push_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
     let mut i: usize = 0;
-    while i < l.len() {
-        out.push(l[i]);
+    while i < b.len() {
+        out.push(b[i]);
         i += 1;
     }
-    let mut j: usize = 0;
-    while j < value.len() {
-        out.push(value[j]);
-        j += 1;
+}
+
+fn check(out: &mut Vec<u8>, fails: &mut u32, label: &str, got: &[u8], want: &str) {
+    let ok = constant_time_eq(got, want.as_bytes());
+    push_str(out, if ok { "ok   " } else { "FAIL " });
+    push_str(out, label);
+    if !ok {
+        push_str(out, "\n       got  ");
+        let mut i: usize = 0;
+        while i < got.len() {
+            out.push(got[i]);
+            i += 1;
+        }
+        push_str(out, "\n       want ");
+        push_str(out, want);
+        *fails += 1;
     }
     out.push(b'\n');
 }
 
+fn repeat(byte: u8, n: usize) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        v.push(byte);
+        i += 1;
+    }
+    v
+}
+
 fn main() -> io::Result<ExitCode> {
     let mut out: Vec<u8> = Vec::new();
+    let mut fails: u32 = 0;
 
-    line(&mut out, "sha256(empty)   = ", hex(&sha256("".as_bytes())).as_slice());
-    line(&mut out, "sha256(abc)     = ", hex(&sha256("abc".as_bytes())).as_slice());
-    let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
-    line(&mut out, "sha256(448bit)  = ", hex(&sha256(long.as_bytes())).as_slice());
+    push_str(&mut out, "SHA-256 (FIPS 180-4 and padding boundaries)\n");
+    check(&mut out, &mut fails, "sha256(\"\")", hex(&sha256("".as_bytes())).as_slice(),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    check(&mut out, &mut fails, "sha256(\"abc\")", hex(&sha256("abc".as_bytes())).as_slice(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    check(&mut out, &mut fails, "sha256(448-bit)",
+        hex(&sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".as_bytes())).as_slice(),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    check(&mut out, &mut fails, "sha256(896-bit)",
+        hex(&sha256("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu".as_bytes())).as_slice(),
+        "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1");
 
-    // RFC 4231 case 1: key = 20 bytes of 0x0b, data = "Hi There"
-    let key1: [u8; 20] = [0x0b; 20];
-    line(&mut out, "hmac(rfc4231-1) = ", hex(&hmac_sha256(&key1, "Hi There".as_bytes())).as_slice());
-    // RFC 4231 case 2: key = "Jefe", data = "what do ya want for nothing?"
-    line(
-        &mut out,
-        "hmac(rfc4231-2) = ",
+    // The padding boundary: 55 fits the length in the same block, 56 does not.
+    check(&mut out, &mut fails, "sha256(a*1)", hex(&sha256(repeat(b'a', 1).as_slice())).as_slice(),
+        "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb");
+    check(&mut out, &mut fails, "sha256(a*55)", hex(&sha256(repeat(b'a', 55).as_slice())).as_slice(),
+        "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318");
+    check(&mut out, &mut fails, "sha256(a*56)", hex(&sha256(repeat(b'a', 56).as_slice())).as_slice(),
+        "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a");
+    check(&mut out, &mut fails, "sha256(a*57)", hex(&sha256(repeat(b'a', 57).as_slice())).as_slice(),
+        "f13b2d724659eb3bf47f2dd6af1accc87b81f09f59f2b75e5c0bed6589dfe8c6");
+    check(&mut out, &mut fails, "sha256(a*63)", hex(&sha256(repeat(b'a', 63).as_slice())).as_slice(),
+        "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34");
+    check(&mut out, &mut fails, "sha256(a*64)", hex(&sha256(repeat(b'a', 64).as_slice())).as_slice(),
+        "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
+    check(&mut out, &mut fails, "sha256(a*65)", hex(&sha256(repeat(b'a', 65).as_slice())).as_slice(),
+        "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0");
+    check(&mut out, &mut fails, "sha256(a*119)", hex(&sha256(repeat(b'a', 119).as_slice())).as_slice(),
+        "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb");
+    check(&mut out, &mut fails, "sha256(a*120)", hex(&sha256(repeat(b'a', 120).as_slice())).as_slice(),
+        "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c");
+    check(&mut out, &mut fails, "sha256(a*121)", hex(&sha256(repeat(b'a', 121).as_slice())).as_slice(),
+        "e9615320128cc7a3d6078e9af05603188e5ccbf0d07d8b735d3df5e8e0c1281f");
+    check(&mut out, &mut fails, "sha256(a*128)", hex(&sha256(repeat(b'a', 128).as_slice())).as_slice(),
+        "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e");
+
+    push_str(&mut out, "\nHMAC-SHA256 (RFC 4231)\n");
+    check(&mut out, &mut fails, "hmac #1 (20-byte key)",
+        hex(&hmac_sha256(repeat(0x0b, 20).as_slice(), "Hi There".as_bytes())).as_slice(),
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+    check(&mut out, &mut fails, "hmac #2 (short key)",
         hex(&hmac_sha256("Jefe".as_bytes(), "what do ya want for nothing?".as_bytes())).as_slice(),
-    );
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    check(&mut out, &mut fails, "hmac #3 (50-byte data)",
+        hex(&hmac_sha256(repeat(0xaa, 20).as_slice(), repeat(0xdd, 50).as_slice())).as_slice(),
+        "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe");
+    let mut key4: Vec<u8> = Vec::new();
+    let mut k: u8 = 1;
+    while k <= 25 {
+        key4.push(k);
+        k += 1;
+    }
+    check(&mut out, &mut fails, "hmac #4 (counting key)",
+        hex(&hmac_sha256(key4.as_slice(), repeat(0xcd, 50).as_slice())).as_slice(),
+        "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b");
+    // Keys longer than the 64-byte block must be hashed first (RFC 2104).
+    check(&mut out, &mut fails, "hmac #6 (131-byte key, hashed)",
+        hex(&hmac_sha256(repeat(0xaa, 131).as_slice(),
+            "Test Using Larger Than Block-Size Key - Hash Key First".as_bytes())).as_slice(),
+        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    check(&mut out, &mut fails, "hmac #7 (131-byte key, long data)",
+        hex(&hmac_sha256(repeat(0xaa, 131).as_slice(),
+            "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.".as_bytes())).as_slice(),
+        "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2");
 
-    line(&mut out, "b64url(hello)   = ", base64url("hello".as_bytes()).as_slice());
-    let eq = if constant_time_eq("abc".as_bytes(), "abc".as_bytes()) { "true" } else { "false" };
-    let ne = if constant_time_eq("abc".as_bytes(), "abd".as_bytes()) { "true" } else { "false" };
-    line(&mut out, "cteq(abc,abc)   = ", eq.as_bytes());
-    line(&mut out, "cteq(abc,abd)   = ", ne.as_bytes());
+    push_str(&mut out, "\nbase64url (RFC 4648 section 5, unpadded)\n");
+    check(&mut out, &mut fails, "b64(\"\")", base64url("".as_bytes()).as_slice(), "");
+    check(&mut out, &mut fails, "b64(\"f\")", base64url("f".as_bytes()).as_slice(), "Zg");
+    check(&mut out, &mut fails, "b64(\"fo\")", base64url("fo".as_bytes()).as_slice(), "Zm8");
+    check(&mut out, &mut fails, "b64(\"foo\")", base64url("foo".as_bytes()).as_slice(), "Zm9v");
+    check(&mut out, &mut fails, "b64(\"foob\")", base64url("foob".as_bytes()).as_slice(), "Zm9vYg");
+    check(&mut out, &mut fails, "b64(\"fooba\")", base64url("fooba".as_bytes()).as_slice(), "Zm9vYmE");
+    check(&mut out, &mut fails, "b64(\"foobar\")", base64url("foobar".as_bytes()).as_slice(), "Zm9vYmFy");
+    // The two characters that distinguish base64url from base64: - and _ (not + and /).
+    let urlsafe: [u8; 3] = [0xfb, 0xff, 0xbf];
+    check(&mut out, &mut fails, "b64(fb ff bf) uses - and _",
+        base64url(&urlsafe).as_slice(), "-_-_");
 
+    push_str(&mut out, "\nconstant_time_eq\n");
+    let ct_equal = constant_time_eq("abc".as_bytes(), "abc".as_bytes());
+    let ct_last = constant_time_eq("abc".as_bytes(), "abd".as_bytes());
+    let ct_first = constant_time_eq("abc".as_bytes(), "zbc".as_bytes());
+    let ct_len = constant_time_eq("abc".as_bytes(), "abcd".as_bytes());
+    let ct_empty = constant_time_eq("".as_bytes(), "".as_bytes());
+    let ct_empty_vs = constant_time_eq("".as_bytes(), "a".as_bytes());
+    check(&mut out, &mut fails, "equal", if ct_equal { "T".as_bytes() } else { "F".as_bytes() }, "T");
+    check(&mut out, &mut fails, "differs at last byte", if ct_last { "T".as_bytes() } else { "F".as_bytes() }, "F");
+    check(&mut out, &mut fails, "differs at first byte", if ct_first { "T".as_bytes() } else { "F".as_bytes() }, "F");
+    check(&mut out, &mut fails, "prefix is not equal", if ct_len { "T".as_bytes() } else { "F".as_bytes() }, "F");
+    check(&mut out, &mut fails, "empty equals empty", if ct_empty { "T".as_bytes() } else { "F".as_bytes() }, "T");
+    check(&mut out, &mut fails, "empty differs from non-empty", if ct_empty_vs { "T".as_bytes() } else { "F".as_bytes() }, "F");
+
+    if fails == 0 {
+        push_str(&mut out, "\nPASS — every vector matches its published value.\n");
+    } else {
+        push_str(&mut out, "\nFAILED vectors.\n");
+    }
     io::stdout().write_all(out.as_slice())?;
-    Ok(ExitCode::SUCCESS)
+    if fails == 0 {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::FAILURE)
+    }
 }

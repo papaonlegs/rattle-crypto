@@ -75,21 +75,52 @@ not reveal where two values first differ.
 
 ## Correctness
 
-Verified against the published vectors, not merely compiled:
-
-| Vector | Source | |
-|---|---|---|
-| `sha256("")` → `e3b0c442…b855` | FIPS 180-4 | ✅ |
-| `sha256("abc")` → `ba7816bf…15ad` | FIPS 180-4 | ✅ |
-| `sha256(448-bit message)` → `248d6a61…06c1` | FIPS 180-4 | ✅ |
-| `hmac(0x0b×20, "Hi There")` → `b0344c61…cff7` | RFC 4231 #1 | ✅ |
-| `hmac("Jefe", "what do ya want for nothing?")` → `5bdcc146…3843` | RFC 4231 #2 | ✅ |
-
-Reproduce them yourself:
+35 vectors, all checked against published values. The suite is self-checking — it
+prints a line per case and **exits non-zero** if any digest differs, so it is a
+test rather than a printout:
 
 ```bash
-bazel run //tests/vectors:vectors
+bazel run //tests/vectors:vectors     # PASS — every vector matches its published value.
 ```
+
+| Group | Cases | Source |
+|---|---|---|
+| SHA-256 known answers | `""`, `"abc"`, 448-bit, 896-bit | FIPS 180-4 |
+| SHA-256 **padding boundaries** | `"a"` × 1, 55, 56, 57, 63, 64, 65, 119, 120, 121, 128 | derived |
+| HMAC-SHA256 | cases 1, 2, 3, 4, 6, 7 — including 131-byte keys that must be hashed first | RFC 4231 |
+| base64url | `""`→`foobar` progression, plus `fb ff bf` → `-_-_` | RFC 4648 §5 |
+| constant_time_eq | equal, differs at first byte, differs at last byte, prefix, empty vs empty, empty vs non-empty | — |
+
+The padding boundaries matter most: at 56 bytes the 8-byte length no longer fits
+in the same block and a second tail block is required. That transition is where
+SHA-256 implementations usually break, so each side of it is pinned.
+
+## What is proven, and what is only tested
+
+Rattle can prove things, so it is worth being exact about which is which here.
+
+**Proven by the compiler:**
+
+- **Memory safety** across the whole crate — no out-of-bounds access, no aliasing
+  violation. This comes from the Rust dialect and holds by construction.
+- **`rotr` is never asked to shift by an invalid amount.** `rotr` computes
+  `x << (32 - n)`, which overflows a `u32` when `n` is 0 or above 31. Its contract
+  is `requires { (0 < n) × (n < 32) }`, and the compiler discharges that at all ten
+  call sites (the SHA-256 rotation constants). The footgun is ruled out at compile
+  time, not by inspection.
+
+**Tested, not proven:**
+
+- **The digest itself.** That `sha256` computes SHA-256 is established by the
+  vectors above, not by a proof against a specification. A proof of the
+  compression function is a far larger undertaking (see HACL* for the scale).
+- **`constant_time_eq`'s correctness.** The intended contract is
+  `result ≡ true` exactly when the two sequences are equal. It is written and
+  tested, but proving it needs a hand-written loop invariant — `auto` cannot
+  discharge it, and we tried. Contributions welcome.
+- **Timing behaviour.** `constant_time_eq` is written without an early exit and
+  folds the length difference into the result, but no timing analysis has been
+  done and the compiler does not prove constant-time execution.
 
 ## On the dialect
 
