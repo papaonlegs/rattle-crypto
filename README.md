@@ -128,6 +128,11 @@ crate-level marks:
 
 A Rattle build fails unless every proof obligation is discharged, so those marks
 are checked, not asserted.
+> **On the two marks.** Rattle's reference defines `#[total]` as "it doesn't
+> panic, and it ends", so `#![total]` already subsumes `#![never_panics]`: there
+> is one guarantee here, not two that add up. `#![never_panics]` is kept as
+> explicit documentation of intent, and because it is the narrower claim a reader
+> is most likely to be checking for.
 
 **Proven by the compiler:**
 
