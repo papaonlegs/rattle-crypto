@@ -27,7 +27,7 @@ Rattle has no package registry yet, so depend on it the way Bazel modules do.
 In your `MODULE.bazel`:
 
 ```starlark
-bazel_dep(name = "rattle_crypto", version = "0.3.0")
+bazel_dep(name = "rattle_crypto", version = "0.3.1")
 git_override(
     module_name = "rattle_crypto",
     remote = "https://github.com/papaonlegs/rattle-crypto.git",
@@ -112,6 +112,20 @@ bazel run //tests/vectors:vectors     # PASS — every vector matches its publis
 The padding boundaries matter most: at 56 bytes the 8-byte length no longer fits
 in the same block and a second tail block is required. That transition is where
 SHA-256 implementations usually break, so each side of it is pinned.
+
+The harness is plain Rattle too (since 0.3.1). The vectors are computed by
+`#[total]` functions, so the build proves that computing them can't panic or
+hang, and only the `main` that prints them is `#[unconfined] #[partial]`. It
+judges each vector with plain `==`, not with this crate's `constant_time_eq`:
+the 0.3.0 harness used `constant_time_eq` for that, and a `constant_time_eq`
+that always returned `true` passed every case. These planted bugs were each
+caught (exit 1) and then reverted:
+
+| Planted bug | Cases that fail |
+|---|---|
+| padding boundary `rest + 9 > 64` → `rest + 8 > 64` | `448-bit`, `a*56`, `a*120` |
+| `constant_time_eq` always returns `true` | differs at last byte, differs at first byte, prefix, empty vs non-empty |
+| `constant_time_eq` ignores the bytes and compares only lengths | differs at last byte, differs at first byte |
 
 ## What is proven, and what is only tested
 
